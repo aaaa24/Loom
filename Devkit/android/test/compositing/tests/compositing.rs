@@ -162,6 +162,24 @@ fn overlapping_quads(alpha: u8) {
 }
 
 #[test]
+fn gradient_stops_follow_the_offset_group_viewport() {
+    begin(SIZE, 1.);
+    assert!(loom_fade_begin());
+    stage::loom_gradient(90.);
+    stage::loom_gradient_stop(0., RED);
+    stage::loom_gradient_stop(0.25, GREEN);
+    stage::loom_gradient_stop(1., BLUE);
+    quad(3., 4., 22., 11., RED);
+    assert!(loom_fade_end(0.5));
+
+    let frame = Harness::new().render(SIZE);
+    frame.expect_pixel(2, 9, WHITE);
+    frame.expect_pixel(8, 9, [128, 255, 128, 255]);
+    frame.expect_pixel(19, 9, [128, 170, 213, 255]);
+    frame.expect_pixel(25, 9, WHITE);
+}
+
+#[test]
 fn opacity_is_applied_to_the_group_after_opaque_children_overlap() {
     begin(SIZE, 1.);
     assert!(loom_fade_begin());
