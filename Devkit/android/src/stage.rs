@@ -99,7 +99,9 @@ impl Stage {
             return;
         }
         let [left, top, right, floor] = self.clip();
-        if rect[0] >= right
+        if left >= right
+            || top >= floor
+            || rect[0] >= right
             || rect[1] >= floor
             || rect[0] + rect[2] <= left
             || rect[1] + rect[3] <= top
@@ -223,6 +225,26 @@ pub extern "C" fn loom_clip_pop() {
 #[cfg(test)]
 mod culling_tests {
     use super::*;
+
+    #[test]
+    fn empty_nested_clips_leave_room_for_the_next_visible_glyph() {
+        let side = SIDE as f32;
+        let hidden = vec![128; SIDE * SIDE];
+        for (x, y) in [(16., 0.), (0., 20.)] {
+            stage(|s| s.begin([SIDE as u32; 2], 1.));
+            loom_clip_push(0., 0., 16., 16.);
+            loom_clip_push(x, y, 16., 16.);
+            stage(|s| s.mask([0., 0., side, side], [1.; 4], &hidden));
+            loom_clip_pop();
+            loom_clip_pop();
+            stage(|s| {
+                let glyph = [8., 8., 10., 10.];
+                s.mask(glyph, [1.; 4], &[255; 100]);
+                let drawn: Vec<Rect> = s.items.iter().map(|item| item[0]).collect();
+                assert_eq!(drawn, [glyph]);
+            });
+        }
+    }
 
     #[test]
     fn a_mask_outside_the_clip_takes_no_room_in_the_atlas() {
