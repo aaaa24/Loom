@@ -35,6 +35,28 @@ mod tiling_tests {
     use super::*;
 
     #[test]
+    fn an_opaque_path_the_size_of_the_atlas_leaves_room_for_glyphs() {
+        let side = SIDE as f32;
+        stage(|s| s.begin([SIDE as u32; 2], 1.));
+        loom_path_begin();
+        loom_path_move(0., 0.);
+        loom_path_line(side, 0.);
+        loom_path_line(side, side);
+        loom_path_line(0., side);
+        loom_path_close();
+        loom_path_fill(0x142846ff, false);
+        stage(|s| {
+            let glyph = [8., 8., 10., 10.];
+            s.mask(glyph, [1.; 4], &[128; 100]);
+            assert_eq!(s.items.len(), 2);
+            assert_eq!(s.items[0][0], [0., 0., side, side]);
+            assert_eq!(s.items[0][2], rgba(0x142846ff));
+            assert_eq!(s.items[1][0], glyph);
+            assert_eq!(s.atlas[0], 128);
+        });
+    }
+
+    #[test]
     fn a_path_larger_than_the_atlas_is_drawn_and_leaves_room_for_text() {
         let mut stage = Stage::default();
         stage.begin([1500, 2100], 1.);
@@ -138,10 +160,26 @@ impl Stage {
         if let Some(mut mask) = Mask::new(w, h) {
             mask.fill_path(&path, rule, true, Transform::from_row(k, 0., 0., k, -x, -y));
             if w <= SIDE as u32 && h <= SIDE as u32 {
-                self.mask([x, y, w as f32, h as f32], ink, mask.data());
+                self.path_tile([x, y, w as f32, h as f32], ink, mask.data());
             } else {
                 self.tiles([x, y], [w as usize, h as usize], ink, mask.data());
             }
+        }
+    }
+    fn path_tile(&mut self, rect: Rect, ink: Rect, data: &[u8]) {
+        if data.iter().all(|&coverage| coverage == 255) {
+            self.items.push([
+                rect,
+                self.clip(),
+                ink,
+                ink,
+                [0.; 4],
+                [0.; 4],
+                [0.; 4],
+                self.screen(-1., 0.),
+            ]);
+        } else if data.iter().any(|&coverage| coverage > 0) {
+            self.mask(rect, ink, data);
         }
     }
     fn tiles(&mut self, origin: [f32; 2], size: [usize; 2], ink: Rect, data: &[u8]) {
@@ -156,20 +194,7 @@ impl Stage {
                     .flat_map(|row| row[left..left + w].iter().copied())
                     .collect();
                 let rect = [origin[0] + left as f32, origin[1] + top as f32, w as f32, h as f32];
-                if tile.iter().all(|&coverage| coverage == 255) {
-                    self.items.push([
-                        rect,
-                        self.clip(),
-                        ink,
-                        ink,
-                        [0.; 4],
-                        [0.; 4],
-                        [0.; 4],
-                        self.screen(-1., 0.),
-                    ]);
-                } else if tile.iter().any(|&coverage| coverage > 0) {
-                    self.mask(rect, ink, &tile);
-                }
+                self.path_tile(rect, ink, &tile);
             }
         }
     }
