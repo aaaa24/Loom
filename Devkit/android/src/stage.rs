@@ -13,7 +13,7 @@ pub struct Stage {
     clips: Vec<Rect>,
     path: PathBuilder,
     dash: Vec<f32>,
-    stops: Vec<u32>,
+    stops: Vec<(f32, u32)>,
     angle: f32,
     items: Vec<InstanceData>,
     atlas: Vec<u8>,
@@ -111,7 +111,7 @@ impl Stage {
         ]);
     }
     fn raster(&mut self, color: u32, rule: FillRule, stroke: Option<Stroke>) {
-        let ink = rgba(self.stops.first().copied().unwrap_or(color));
+        let ink = rgba(self.stops.first().map_or(color, |stop| stop.1));
         self.stops.clear();
         let Some(mut path) = self.path.clone().finish() else {
             return;
@@ -220,8 +220,12 @@ pub extern "C" fn loom_gradient(angle: f32) {
     });
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn loom_gradient_stop(_: f32, color: u32) {
-    stage(|s| s.stops.push(color));
+pub extern "C" fn loom_gradient_stop(at: f32, color: u32) {
+    stage(|s| {
+        if at.is_finite() && s.stops.len() < 256 {
+            s.stops.push((at, color));
+        }
+    });
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn loom_quad(
@@ -238,23 +242,42 @@ pub extern "C" fn loom_quad(
     edge: u32,
 ) {
     stage(|s| {
-        let first = rgba(s.stops.first().copied().unwrap_or(color));
-        let last = rgba(s.stops.last().copied().unwrap_or(color));
-        s.stops.clear();
         let k = s.scale;
         let rect = [x, y, w, h].map(|a| a * k);
         let radii = [tl, tr, br, bl].map(|a| a * k);
-        let style = [border * k, s.angle.sin(), -s.angle.cos(), 0.];
-        s.items.push([
-            rect,
-            s.clip(),
-            first,
-            last,
-            radii,
-            rgba(edge),
-            style,
-            s.screen(-1., 0.),
-        ]);
+        let clip = s.clip();
+        let screen = s.screen(-1., 0.);
+        let (dx, cos) = s.angle.sin_cos();
+        let mut segment = |start: f32, end: f32, first: u32, last: u32| {
+            if start >= end || end <= 0. || start >= 1. {
+                return;
+            }
+            s.items.push([
+                rect,
+                clip,
+                rgba(first),
+                rgba(last),
+                radii,
+                rgba(edge),
+                [border * k, dx, -cos, start],
+                [screen[0], screen[1], screen[2], end],
+            ]);
+        };
+        if s.stops.len() < 2 {
+            let ink = s.stops.first().map_or(color, |stop| stop.1);
+            let fill = rgba(ink);
+            s.items.push([rect, clip, fill, fill, radii, rgba(edge), [border * k, 0., 0., 0.], screen]);
+        } else {
+            s.stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let (mut start, mut ink) = s.stops[0];
+            segment(0., start, ink, ink);
+            for &(end, next) in &s.stops[1..] {
+                segment(start, end, ink, next);
+                (start, ink) = (end, next);
+            }
+            segment(start, 1., ink, ink);
+        }
+        s.stops.clear();
     });
 }
 #[unsafe(no_mangle)]
@@ -330,5 +353,48 @@ mod dash_tests {
         loom_path_stroke(0xff, 4., 0, 0);
         let row = stage(|s| [5, 15, 25].map(|x| s.atlas[SIDE + x]));
         assert_eq!(row, [255, 0, 255]);
+    }
+}
+
+#[cfg(test)]
+mod gradient_tests {
+    use super::*;
+
+    #[test]
+    fn a_quad_keeps_the_middle_stop_and_consumes_the_gradient() {
+        stage(|s| s.begin([202, 51], 1.));
+        loom_gradient(90.);
+        loom_gradient_stop(0., 0xff0000ff);
+        loom_gradient_stop(0.25, 0x00ff00ff);
+        loom_gradient_stop(1., 0x0000ffff);
+        for _ in 0..2 {
+            loom_quad(0., 0., 202., 51., 0., 0., 0., 0., 0xffffffff, 0., 0);
+        }
+        stage(|s| {
+            let [left, right, solid] = &s.items[..] else {
+                panic!("expected two gradient segments and one solid quad")
+            };
+            assert_eq!((left[6][3], left[7][3]), (0., 0.25));
+            assert_eq!((right[6][3], right[7][3]), (0.25, 1.));
+            assert_eq!((left[2], left[3]), (rgba(0xff0000ff), rgba(0x00ff00ff)));
+            assert_eq!((right[2], right[3]), (rgba(0x00ff00ff), rgba(0x0000ffff)));
+            assert_eq!((solid[2], solid[3]), ([1.; 4], [1.; 4]));
+        });
+    }
+
+    #[test]
+    fn coincident_stops_split_the_fill_without_clamping_clipped_positions() {
+        stage(|s| s.begin([202, 51], 1.));
+        loom_gradient(270.);
+        for (at, color) in [(-0.5, 0xff0000ff), (0.75, 0x00ff00ff), (0.75, 0x0000ffff), (1.5, 0xffffffff)] {
+            loom_gradient_stop(at, color);
+        }
+        loom_quad(0., 0., 202., 51., 0., 0., 0., 0., 0, 0., 0);
+        stage(|s| {
+            let [first, second] = &s.items[..] else { panic!("expected two non-empty segments") };
+            assert_eq!((first[6][3], first[7][3]), (-0.5, 0.75));
+            assert_eq!((second[6][3], second[7][3]), (0.75, 1.5));
+            assert_eq!((first[3], second[2]), (rgba(0x00ff00ff), rgba(0x0000ffff)));
+        });
     }
 }
